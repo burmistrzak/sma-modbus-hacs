@@ -11,6 +11,7 @@ DOMAIN: Final = "sma_modbus"
 CONF_HOST: Final = "host"
 CONF_PORT: Final = "port"
 CONF_DEVICE_TYPE: Final = "device_type"
+CONF_DEVICE_MODEL: Final = "device_model"
 CONF_UNIT_ID: Final = "unit_id"
 CONF_WEB_PORT: Final = "web_port"
 

@@ -46,9 +46,9 @@ class SmaEntity(CoordinatorEntity[SmaCoordinator]):
 
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator: SmaCoordinator) -> None:
+    def __init__(self, coordinator: SmaCoordinator, key: str) -> None:
         """Initialize a SMA entity."""
-        super().__init__(coordinator)
+        super().__init__(coordinator, context=key)
         device = coordinator.device
 
         # Type Label fields (vendor, serial, firmware, device_type) are

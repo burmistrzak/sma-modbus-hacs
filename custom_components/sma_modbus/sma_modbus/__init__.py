@@ -53,6 +53,7 @@ __all__ = [
     "SunnyTripower",
     "SunnyTripowerModel",
     "SystemStatus",
+    "UnsupportedDeviceError",
     "Vendor",
     "discover",
 ]
@@ -75,14 +76,34 @@ DEVICE_CLASSES: dict[DeviceType, type[SmaComponent]] = {
 }
 
 
-# Device class values from input register 30051 (Nameplate.MainModel).
-_DEVICE_CLASS_SHM = SunnyHomeManagerDeviceClass.COMMUNICATION_PRODUCTS.value
-_DEVICE_CLASS_SB = SunnyBoyDeviceClass.SOLAR_INVERTERS.value
-_DEVICE_CLASS_SBSE = SunnyBoySmartEnergyDeviceClass.HYBRID_INVERTER.value
+# Require both class (30051) and model (30053). Several product families
+# share a class but expose different register layouts.
+_MODELS = {
+    (device_class, model): device_type
+    for device_class, models, device_type in (
+        (
+            SunnyHomeManagerDeviceClass.COMMUNICATION_PRODUCTS,
+            SunnyHomeManagerModel,
+            DeviceType.SUNNY_HOME_MANAGER,
+        ),
+        (
+            SunnyBoySmartEnergyDeviceClass.HYBRID_INVERTER,
+            SunnyBoySmartEnergyModel,
+            DeviceType.SUNNY_BOY_SMART_ENERGY,
+        ),
+        (SunnyBoyDeviceClass.SOLAR_INVERTERS, SunnyBoyModel, DeviceType.SUNNY_BOY),
+        (
+            SunnyBoyDeviceClass.SOLAR_INVERTERS,
+            SunnyTripowerModel,
+            DeviceType.SUNNY_TRIPOWER,
+        ),
+    )
+    for model in models
+}
 
-# Sunny Tripower and Sunny Boy share device class 8001 (Solar Inverters).
-# Distinguish by device model (Nameplate.Model, register 30053).
-_STP_MODELS = frozenset(SunnyTripowerModel)
+
+class UnsupportedDeviceError(ModbusError):
+    """The device answered but its identity does not match a supported model."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +125,15 @@ class DiscoveryInfo:
     device_model: int
     vendor: int
 
+    def matches(self, device: SmaComponent) -> bool:
+        """Check the identity from a measurement poll, including after reconnects."""
+        return (
+            device.serial_number == self.serial_number
+            and device.vendor == self.vendor == Vendor.SMA
+            and device.device_class == self.device_class
+            and device.device_type == self.device_model
+        )
+
 
 def _combine_u32(words: list[int]) -> int:
     """Combine two big-endian 16-bit words into a 32-bit unsigned value."""
@@ -122,17 +152,18 @@ async def _read_type_label(unit: ModbusUnit) -> dict[str, int] | None:
     or device class is a NaN sentinel (the unit is not serving valid data).
     Raises :class:`~modbus_connection.ModbusError` if the read itself fails.
     """
-    words = await unit.read_input_registers(30001, 6)
+    words = await unit.read_input_registers(30001, 4)
     revision = _combine_u32(words[0:2])
     susy_id = _combine_u32(words[2:4])
-    serial = _combine_u32(words[4:6])
 
-    words = await unit.read_input_registers(30051, 6)
+    words = await unit.read_input_registers(30051, 8)
     device_class = _combine_u32(words[0:2])
     device_model = _combine_u32(words[2:4])
     vendor = _combine_u32(words[4:6])
 
-    if _is_nan(serial) or _is_nan(device_class):
+    # Use Nameplate.SerNum, the same field checked on every measurement poll.
+    serial = _combine_u32(words[6:8])
+    if not serial or not device_class or _is_nan(serial) or _is_nan(device_class):
         return None
 
     return {
@@ -152,7 +183,7 @@ async def discover(
 ) -> DiscoveryInfo:
     """Auto-detect the SMA device at the other end of ``connection``.
 
-    Reads the Type Label (input registers 30001-30006 and 30051-30056) to
+    Reads the Type Label (input registers 30001-30004 and 30051-30058) to
     determine the device class, model, serial number, SUSy ID, manufacturer,
     and Modbus profile revision.
 
@@ -162,9 +193,9 @@ async def discover(
     inverters.  Unit 2 is never probed — it is reserved for PV plant-wide
     parameters.
 
-    When ``unit_id`` is provided, the Type Label is read from that unit
-    directly, and it is used as the measurement unit ID.  This covers
-    inverters that have been reconfigured to a non-default unit ID.
+    An explicit inverter ID selects both the label and the measurements.
+    For the Home Manager, IDs 1 and 2 both select the label on unit 1 and
+    measurements on unit 2.
 
     The device class is mapped to a :class:`DeviceType`.  Returns a
     :class:`DiscoveryInfo` with all Type Label fields and the unit ID to
@@ -172,7 +203,8 @@ async def discover(
     Raises :class:`~modbus_connection.ModbusError` if the device cannot be
     discovered or is not a supported SMA device.
     """
-    probe_ids = [unit_id] if unit_id is not None else [1, 3]
+    label_unit = 1 if unit_id == 2 else unit_id
+    probe_ids = [1, 3] if label_unit is None else [label_unit]
 
     label: dict[str, int] | None = None
     for probe_unit_id in probe_ids:
@@ -190,23 +222,30 @@ async def discover(
 
     device_class = label["device_class"]
 
-    # Map device class to DeviceType.
-    if device_class == _DEVICE_CLASS_SHM:
-        device_type = DeviceType.SUNNY_HOME_MANAGER
-    elif device_class == _DEVICE_CLASS_SBSE:
-        device_type = DeviceType.SUNNY_BOY_SMART_ENERGY
-    elif device_class == _DEVICE_CLASS_SB:
-        # Sunny Boy and Sunny Tripower share device class 8001.
-        # Distinguish by device model (Nameplate.Model).
-        if label["device_model"] in _STP_MODELS:
-            device_type = DeviceType.SUNNY_TRIPOWER
-        else:
-            device_type = DeviceType.SUNNY_BOY
-    else:
-        raise ModbusError(f"Unknown device class: {device_class}")
+    device_type = _MODELS.get((device_class, label["device_model"]))
+    if label["vendor"] != Vendor.SMA or device_type is None:
+        raise UnsupportedDeviceError(
+            f"Unsupported vendor {label['vendor']}, class {device_class}, "
+            f"model {label['device_model']}"
+        )
 
-    if unit_id is None:
+    if device_type == DeviceType.SUNNY_HOME_MANAGER:
+        if probe_unit_id != 1:
+            raise UnsupportedDeviceError("Home Manager label must be on unit 1")
+        unit_id = SunnyHomeManager.default_unit_id
+    elif unit_id == 2:
+        raise UnsupportedDeviceError("Unit 2 is reserved for plant measurements")
+    elif unit_id is None:
         unit_id = DEVICE_CLASSES[device_type].default_unit_id
+
+    if probe_unit_id != unit_id and device_type != DeviceType.SUNNY_HOME_MANAGER:
+        # A gateway label alone cannot vouch for a different measurement unit.
+        measured = await _read_type_label(connection.for_unit(unit_id))
+        if measured is None:
+            raise ModbusError("Measurement unit did not report an identity")
+        keys = ("vendor", "device_class", "device_model", "serial_number")
+        if any(measured[key] != label[key] for key in keys):
+            raise UnsupportedDeviceError("Type label and measurement unit disagree")
 
     return DiscoveryInfo(
         device_type=device_type,

@@ -1,7 +1,7 @@
 """SMA Sunny Home Manager 2.0.
 
 A home energy management system (HEMS) in form of a three-phase energy meter.
-Only a few Modbus registers are readable without a SMA-issued Grid Guard-Code (GGC).
+Access to plant measurements depends on device permissions and firmware.
 
 The meter's measurement registers answer on Modbus unit 2, but its Type Label
 block (vendor, serial, firmware) is on unit 1 — SMA serves the same Type Label
@@ -11,10 +11,15 @@ registers on the shared bus at unit 1 for every device on the network.
 from enum import IntEnum
 from typing import ClassVar
 
+from modbus_connection import IllegalFunctionError, ModbusError
 from modbus_connection.model import enum as enum_field
 from modbus_connection.model import int32, uint32
 
 from ._base import SmaComponent, SystemStatus, Vendor
+
+
+class HomeManagerDataUnavailable(ModbusError):
+    """The Home Manager exposed its label but no readable plant measurements."""
 
 
 class DeviceClass(IntEnum):
@@ -30,7 +35,14 @@ class SunnyHomeManagerModel(IntEnum):
 
 
 class SunnyHomeManager(SmaComponent):
-    """Read-only registers without Grid Guard-Code."""
+    """Read unit 2 without logging in or changing device permissions."""
+
+    meter_fields: ClassVar[set[str]] = {
+        "grid_import_energy",
+        "grid_export_energy",
+        "grid_import_power",
+        "grid_export_power",
+    }
 
     default_unit_id = 2
 
@@ -90,3 +102,27 @@ class SunnyHomeManager(SmaComponent):
 
     grid_export_power = int32(30867, unit="W", nan=0x80000000)
     """Active power (W) fed in the utility grid on all phases."""
+
+    async def async_update(self, *, notify: bool = True) -> None:
+        """Distinguish a readable label from actual access to unit 2."""
+        message = (
+            "No Sunny Home Manager grid readings available on unit 2. "
+            "Check Modbus access. This integration cannot log in with Grid Guard."
+        )
+        try:
+            await super().async_update(notify=False)
+        except IllegalFunctionError as err:
+            raise HomeManagerDataUnavailable(message) from err
+        if (
+            self._selected is not None
+            and self.meter_fields <= self._selected
+            and all(getattr(self, key) is None for key in self.meter_fields)
+        ):
+            # A change in plant permissions may temporarily reject every address.
+            # Re-probe them on the next poll instead of caching an empty meter.
+            if self.unsupported_fields & self.meter_fields:
+                self.unsupported_fields.difference_update(self.meter_fields)
+                self.select_measurements(self._selected, rebuild=True)
+            raise HomeManagerDataUnavailable(message)
+        if notify:
+            self.notify()

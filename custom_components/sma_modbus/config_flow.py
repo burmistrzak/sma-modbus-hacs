@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from contextlib import suppress
 from typing import Any
@@ -37,8 +36,7 @@ from .sma_modbus import (
     UnsupportedDeviceError,
     discover,
 )
-
-_LOGGER = logging.getLogger(__name__)
+from .sma_modbus.home_manager import HomeManagerDataUnavailable, SunnyHomeManager
 
 _PORT = NumberSelector(
     NumberSelectorConfig(min=502, max=65535, step=1, mode=NumberSelectorMode.BOX)
@@ -90,12 +88,19 @@ async def _async_discover(
 ) -> DiscoveryInfo | None:
     """Discover the SMA device at ``host:port``.
 
-    Returns a :class:`DiscoveryInfo` or ``None`` on failure.
+    Return None on a connection failure. Propagate specific compatibility errors.
     """
     connection = ModbusConnection(ModbusTcpParams(host=host, port=port))
     try:
-        return await discover(connection, unit_id=unit_id)
-    except UnsupportedDeviceError:
+        info = await discover(connection, unit_id=unit_id)
+        if info.device_type == DeviceType.SUNNY_HOME_MANAGER:
+            meter = SunnyHomeManager(connection)
+            meter.select_measurements(meter.meter_fields)
+            await meter.async_update()
+            if not info.matches(meter):
+                raise UnsupportedDeviceError("Home Manager identity changed")
+        return info
+    except (UnsupportedDeviceError, HomeManagerDataUnavailable):
         raise
     except (ModbusError, OSError):
         return None
@@ -140,6 +145,8 @@ class SmaConfigFlow(ConfigFlow, domain=DOMAIN):
         unit_id = entry.data.get(CONF_UNIT_ID) if entry else None
         try:
             info = await _async_discover(host, port, unit_id=unit_id)
+        except HomeManagerDataUnavailable:
+            return self.async_abort(reason="no_meter_data")
         except UnsupportedDeviceError:
             return self.async_abort(reason="unsupported_device")
         if entry is not None:
@@ -195,14 +202,17 @@ class SmaConfigFlow(ConfigFlow, domain=DOMAIN):
             unit_id = user_input.get(CONF_UNIT_ID) or 0
             if unit_id == 0:
                 unit_id = None
+            info = None
             try:
                 info = await _async_discover(host, port, unit_id=unit_id)
+            except HomeManagerDataUnavailable:
+                errors["base"] = "no_meter_data"
             except UnsupportedDeviceError:
-                info = None
                 errors["base"] = "unsupported_device"
-            if info is None:
-                errors.setdefault("base", "cannot_connect")
             else:
+                if info is None:
+                    errors["base"] = "cannot_connect"
+            if info is not None:
                 unique_id = f"SMA{info.serial_number}"
                 await self.async_set_unique_id(unique_id)
                 self._abort_if_unique_id_configured()

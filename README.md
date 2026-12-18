@@ -22,7 +22,19 @@ is self-contained and installable through [HACS](https://hacs.xyz).
 - **Sunny Boy 3.0-6.0**
 - **Sunny Tripower 3.0-6.0** <sup>untested</sup>
 
-Only _essential parameters_ are enabled by default.
+The integration checks the SMA manufacturer, device class, model and serial
+number before using a new address. Discovery and polling use Modbus TCP
+input register reads (function 04). No inverter web password is needed.
+
+### Sunny Home Manager 2.0
+
+Leave Unit ID on auto. The integration reads the label on unit 1 and grid
+measurements on unit 2. Setup checks for at least one usable grid reading.
+A zero reading is valid. If only the label is accessible, check your device's
+Modbus configuration and firmware. [SMA's Home Manager manual, section
+6.3](https://files.sma.de/downloads/HM-20-Modbus-NSD-TI-de-12.pdf#page=20)
+describes Grid Guard restrictions on unit 2. This integration cannot log
+in with Grid Guard or change device permissions.
 
 
 ## Installation (HACS)
@@ -34,7 +46,20 @@ Only _essential parameters_ are enabled by default.
 4. Enter the IP/hostname and Modbus port (default 502). The device type is
    auto-detected. Optionally provide a Unit ID if auto-discovery fails.
 
-> Modbus must be enabled on the device.
+> Modbus must be enabled on the device. Restrict access to trusted clients
+> such as Home Assistant and never expose the Modbus port to the internet.
+> Device identity checks can catch configuration errors but cannot authenticate
+> a peer on an untrusted network. See [SMA's Modbus security guidance](https://manuals.sma.de/STP8-10-3AV-40/en-US/1129302539.html).
+
+### What to expect
+
+- Home Assistant retries setup after a temporary connection failure. If the
+  device identity changes, verify the address and serial before reloading.
+- The integration polls enabled sensors and device metadata every 30 seconds.
+  To enable optional sensors, open the device's entity list in Home Assistant.
+- An unsupported register makes its sensor unavailable. Reload the integration
+  to probe it again, for example after a firmware update. Missing measurements
+  such as unused phases on a single-phase inverter appear as unknown.
 
 ## Requirements
 

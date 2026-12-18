@@ -193,9 +193,9 @@ async def discover(
     inverters.  Unit 2 is never probed — it is reserved for PV plant-wide
     parameters.
 
-    When ``unit_id`` is provided, the Type Label is read from that unit
-    directly, and it is used as the measurement unit ID.  This covers
-    inverters that have been reconfigured to a non-default unit ID.
+    An explicit inverter ID selects both the label and the measurements.
+    For the Home Manager, IDs 1 and 2 both select the label on unit 1 and
+    measurements on unit 2.
 
     The device class is mapped to a :class:`DeviceType`.  Returns a
     :class:`DiscoveryInfo` with all Type Label fields and the unit ID to
@@ -203,7 +203,8 @@ async def discover(
     Raises :class:`~modbus_connection.ModbusError` if the device cannot be
     discovered or is not a supported SMA device.
     """
-    probe_ids = [unit_id] if unit_id is not None else [1, 3]
+    label_unit = 1 if unit_id == 2 else unit_id
+    probe_ids = [1, 3] if label_unit is None else [label_unit]
 
     label: dict[str, int] | None = None
     for probe_unit_id in probe_ids:
@@ -228,7 +229,13 @@ async def discover(
             f"model {label['device_model']}"
         )
 
-    if unit_id is None:
+    if device_type == DeviceType.SUNNY_HOME_MANAGER:
+        if probe_unit_id != 1:
+            raise UnsupportedDeviceError("Home Manager label must be on unit 1")
+        unit_id = SunnyHomeManager.default_unit_id
+    elif unit_id == 2:
+        raise UnsupportedDeviceError("Unit 2 is reserved for plant measurements")
+    elif unit_id is None:
         unit_id = DEVICE_CLASSES[device_type].default_unit_id
 
     if probe_unit_id != unit_id and device_type != DeviceType.SUNNY_HOME_MANAGER:

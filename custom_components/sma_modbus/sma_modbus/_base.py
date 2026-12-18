@@ -135,13 +135,13 @@ class SmaComponent(Component):
             group.add(name, field, space="input")
         return group
 
-    def select_measurements(self, names: set[str]) -> None:
+    def select_measurements(self, names: set[str], *, rebuild: bool = False) -> None:
         """Keep identity mandatory and read enabled measurements independently.
 
         Standalone library users who never select a subset retain the original
         full read plan. Home Assistant selects before the first refresh.
         """
-        if self._selected == names:
+        if not rebuild and self._selected == names:
             return
         if self._selected is None:
             self.restrict_fields(_IDENTITY.intersection(self.resolved_fields))

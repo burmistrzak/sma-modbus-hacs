@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_registry import async_entries_for_config_entry
 from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
@@ -255,3 +255,35 @@ async def test_mismatched_measurement_unit():
     connection.for_unit(1).input[30051] = [0, 8009, 0, 19128, 0, 461, 0, 1234]
     with pytest.raises(UnsupportedDeviceError, match="disagree"):
         await discover(connection)
+
+
+@pytest.mark.parametrize("error", [ModbusError("offline"), OSError("network down")])
+async def test_retry_discovery(hass, error):
+    """Retry a transient discovery failure and close both connections."""
+    family = DeviceType.SUNNY_BOY_SMART_ENERGY
+    entry = make_entry(
+        unique_id=UNIQUE_ID,
+        data={
+            CONF_HOST: "192.0.2.1",
+            CONF_DEVICE_TYPE: family.value,
+        },
+    )
+    offline = MockModbusConnection()
+    for uid in (1, 3):
+        offline.for_unit(uid).fail_requests(error)
+    online = _preloaded_connection(family)
+    with patch(
+        "custom_components.sma_modbus.ModbusConnection", side_effect=[offline, online]
+    ):
+        await hass.config_entries.async_add(entry)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+        assert not offline.connected
+        assert not hass.states.async_all("sensor")
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.state is ConfigEntryState.LOADED
+        assert online.connected
+        assert hass.states.async_all("sensor")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert not online.connected

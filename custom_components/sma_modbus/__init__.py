@@ -13,8 +13,8 @@ from typing import Final
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError
-from modbus_connection import ModbusTcpParams
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from modbus_connection import ModbusError, ModbusTcpParams
 from modbus_connection.tmodbus import ModbusConnection
 
 from .const import CONF_DEVICE_MODEL, CONF_DEVICE_TYPE, CONF_UNIT_ID, DEFAULT_PORT
@@ -62,6 +62,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmaConfigEntry) -> bool:
         info = await discover(connection, unit_id=unit_id)
     except UnsupportedDeviceError as err:
         raise ConfigEntryError(str(err)) from err
+    except (ModbusError, OSError) as err:
+        raise ConfigEntryNotReady(f"Cannot read SMA device identity: {err}") from err
     if not matches_entry(entry, info):
         raise ConfigEntryError("SMA device identity differs from the configured device")
     device = DEVICE_CLASSES[info.device_type](connection, info.unit_id)

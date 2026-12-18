@@ -49,7 +49,7 @@ class SmaCoordinator(DataUpdateCoordinator[SmaComponent]):
             await self.device.async_update()
             if not self._info.matches(self.device):
                 raise ModbusError("Measurement unit identity changed or is missing")
-        except ModbusError as err:
+        except (ModbusError, OSError) as err:
             if self._was_available:
                 _LOGGER.warning(
                     "SMA device at %s became unavailable: %s",

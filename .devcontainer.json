@@ -1,6 +1,6 @@
 {
   "name": "SMA Modbus custom integration",
-  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "image": "mcr.microsoft.com/devcontainers/python:3.14",
   "postCreateCommand": "scripts/setup",
   "customizations": {
     "vscode": {

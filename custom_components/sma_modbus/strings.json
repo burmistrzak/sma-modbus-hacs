@@ -1,9 +1,12 @@
 {
   "config": {
     "abort": {
+      "device_mismatch": "Could not verify the device at the new address. The configured address was kept.",
+      "unsupported_device": "The reported manufacturer or device model is not supported.",
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
     },
     "error": {
+      "unsupported_device": "The reported manufacturer or device model is not supported.",
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
       "unknown": "[%key:common::config_flow::error::unknown%]"
     },

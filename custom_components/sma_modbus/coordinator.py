@@ -45,6 +45,9 @@ class SmaCoordinator(DataUpdateCoordinator[SmaComponent]):
 
     async def _async_update_data(self) -> SmaComponent:
         """Refresh all SMA data."""
+        # Listener contexts reflect changes to enabled entities after setup.
+        if active := set(self.async_contexts()):
+            self.device.select_measurements(active)
         try:
             await self.device.async_update()
             if not self._info.matches(self.device):

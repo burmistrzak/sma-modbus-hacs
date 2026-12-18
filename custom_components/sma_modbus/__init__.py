@@ -19,6 +19,7 @@ from modbus_connection.tmodbus import ModbusConnection
 
 from .const import CONF_DEVICE_MODEL, CONF_DEVICE_TYPE, CONF_UNIT_ID, DEFAULT_PORT
 from .coordinator import SmaCoordinator
+from .sensor import enabled_measurements
 from .sma_modbus import (
     DEVICE_CLASSES,
     DiscoveryInfo,
@@ -67,6 +68,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmaConfigEntry) -> bool:
     if not matches_entry(entry, info):
         raise ConfigEntryError("SMA device identity differs from the configured device")
     device = DEVICE_CLASSES[info.device_type](connection, info.unit_id)
+
+    device.select_measurements(enabled_measurements(hass, entry, info.device_type))
 
     coordinator = SmaCoordinator(hass, entry, device, info)
     await coordinator.async_config_entry_first_refresh()

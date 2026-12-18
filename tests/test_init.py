@@ -11,48 +11,17 @@ from homeassistant.helpers.entity_registry import async_get as async_get_entity_
 from modbus_connection import ModbusError
 from modbus_connection.mock import MockModbusConnection
 
-from custom_components.sma_modbus import DEVICE_CLASSES
 from custom_components.sma_modbus.const import CONF_DEVICE_TYPE
 from custom_components.sma_modbus.coordinator import SmaCoordinator
 from custom_components.sma_modbus.sensor import SENSOR_DESCRIPTIONS
 from custom_components.sma_modbus.sma_modbus import (
     DeviceType,
     UnsupportedDeviceError,
-    Vendor,
     discover,
 )
 from custom_components.sma_modbus.sma_modbus.testing import set_input_registers
 
-from . import make_entry
-
-SERIAL = 30001234
-UNIQUE_ID = f"SMA{SERIAL}"
-
-
-IDENTITIES = {
-    DeviceType.SUNNY_HOME_MANAGER: (8128, 9343),
-    DeviceType.SUNNY_BOY_SMART_ENERGY: (8009, 19128),
-    DeviceType.SUNNY_BOY: (8001, 9401),
-    DeviceType.SUNNY_TRIPOWER: (8001, 9344),
-}
-
-
-def _preloaded_connection(device_type: DeviceType) -> MockModbusConnection:
-    """Return a mock connection preloaded with measurement data."""
-    connection = MockModbusConnection()
-    device_cls = DEVICE_CLASSES[device_type]
-    device = device_cls(connection)
-    set_input_registers(
-        connection,
-        device,
-        {
-            "serial_number": SERIAL,
-            "device_class": IDENTITIES[device_type][0],
-            "device_type": IDENTITIES[device_type][1],
-            "vendor": Vendor.SMA.value,
-        },
-    )
-    return connection
+from . import SERIAL, UNIQUE_ID, make_entry, preloaded_connection
 
 
 @pytest.mark.parametrize(
@@ -69,7 +38,7 @@ async def test_setup_and_sensors(
     device_type: DeviceType,
 ) -> None:
     """Test the integration sets up and exposes the device sensors."""
-    connection = _preloaded_connection(device_type)
+    connection = preloaded_connection(device_type)
 
     entry = make_entry(
         unique_id=UNIQUE_ID,
@@ -101,7 +70,7 @@ async def test_setup_unload(
 ) -> None:
     """Test the integration unloads cleanly."""
     device_type = DeviceType.SUNNY_BOY_SMART_ENERGY
-    connection = _preloaded_connection(device_type)
+    connection = preloaded_connection(device_type)
 
     entry = make_entry(
         unique_id=UNIQUE_ID,
@@ -129,7 +98,7 @@ async def test_coordinator_update_failure(
 ) -> None:
     """Test the coordinator logs when the device becomes unavailable."""
     device_type = DeviceType.SUNNY_BOY_SMART_ENERGY
-    connection = _preloaded_connection(device_type)
+    connection = preloaded_connection(device_type)
 
     entry = make_entry(
         unique_id=UNIQUE_ID,
@@ -211,7 +180,7 @@ async def test_setup_rejects_mismatch(hass, serial, family, model):
             "device_model": model,
         },
     )
-    connection = _preloaded_connection(DeviceType.SUNNY_BOY_SMART_ENERGY)
+    connection = preloaded_connection(DeviceType.SUNNY_BOY_SMART_ENERGY)
     with patch(
         "custom_components.sma_modbus.ModbusConnection", return_value=connection
     ):
@@ -230,7 +199,7 @@ async def test_device_replaced_while_polling(hass):
             CONF_DEVICE_TYPE: family.value,
         },
     )
-    connection = _preloaded_connection(family)
+    connection = preloaded_connection(family)
     with patch(
         "custom_components.sma_modbus.ModbusConnection", return_value=connection
     ):
@@ -251,7 +220,7 @@ async def test_device_replaced_while_polling(hass):
 
 async def test_mismatched_measurement_unit():
     """Never adopt an address based on a gateway label alone."""
-    connection = _preloaded_connection(DeviceType.SUNNY_BOY_SMART_ENERGY)
+    connection = preloaded_connection(DeviceType.SUNNY_BOY_SMART_ENERGY)
     connection.for_unit(1).input[30051] = [0, 8009, 0, 19128, 0, 461, 0, 1234]
     with pytest.raises(UnsupportedDeviceError, match="disagree"):
         await discover(connection)
@@ -271,7 +240,7 @@ async def test_retry_discovery(hass, error):
     offline = MockModbusConnection()
     for uid in (1, 3):
         offline.for_unit(uid).fail_requests(error)
-    online = _preloaded_connection(family)
+    online = preloaded_connection(family)
     with patch(
         "custom_components.sma_modbus.ModbusConnection", side_effect=[offline, online]
     ):

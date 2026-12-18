@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -23,16 +23,19 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
-from . import SmaConfigEntry
-from .const import UnitOfElectricResistance
+from .const import DOMAIN, UnitOfElectricResistance
 from .coordinator import SmaCoordinator
 from .entity import SmaEntity
 from .sma_modbus import DeviceType
 from .sma_modbus.home_manager import SystemStatus
 from .sma_modbus.sunny_boy_smart_energy import BatteryHealth, CmpBmsStatus
+
+if TYPE_CHECKING:
+    from . import SmaConfigEntry
 
 PARALLEL_UPDATES = 0
 
@@ -484,6 +487,28 @@ SENSOR_DESCRIPTIONS: Final[dict[DeviceType, list[SmaSensorEntityDescription]]] =
 }
 
 
+def enabled_measurements(
+    hass: HomeAssistant, entry: SmaConfigEntry, device_type: DeviceType
+) -> set[str]:
+    """Resolve registry overrides before the first coordinator poll."""
+    registry = er.async_get(hass)
+    enabled = set()
+    for description in SENSOR_DESCRIPTIONS[device_type]:
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.unique_id}-{description.key}"
+        )
+        registered = registry.async_get(entity_id) if entity_id else None
+        if registered is not None:
+            if not registered.disabled:
+                enabled.add(description.key)
+        elif (
+            description.entity_registry_enabled_default
+            and not entry.pref_disable_new_entities
+        ):
+            enabled.add(description.key)
+    return enabled
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: SmaConfigEntry,
@@ -508,10 +533,18 @@ class SmaSensor(SmaEntity, SensorEntity):
         description: SmaSensorEntityDescription,
     ) -> None:
         """Initialize a SMA sensor."""
-        super().__init__(coordinator)
+        super().__init__(coordinator, description.key)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.config_entry.unique_id}-{description.key}"
         self._attr_native_value = self._read_value()
+
+    @property
+    def available(self) -> bool:
+        """Isolate unsupported measurements from the rest of the device."""
+        return (
+            super().available
+            and self.entity_description.key not in self.device.unsupported_fields
+        )
 
     def _read_value(self) -> StateType:
         """Read the field value from the device component."""
@@ -525,5 +558,6 @@ class SmaSensor(SmaEntity, SensorEntity):
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        self._attr_native_value = self._read_value()
+        if self.coordinator.last_update_success:
+            self._attr_native_value = self._read_value()
         self.async_write_ha_state()

@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import (
 from modbus_connection import ModbusError
 
 from .const import DOMAIN, SCAN_INTERVAL
-from .sma_modbus import DeviceType, SmaComponent
+from .sma_modbus import DiscoveryInfo, SmaComponent
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class SmaCoordinator(DataUpdateCoordinator[SmaComponent]):
         hass: HomeAssistant,
         entry: SmaCoordinatorConfigEntry,
         device: SmaComponent,
-        device_type: DeviceType,
+        info: DiscoveryInfo,
     ) -> None:
         """Initialize the SMA coordinator."""
         super().__init__(
@@ -39,13 +39,16 @@ class SmaCoordinator(DataUpdateCoordinator[SmaComponent]):
             update_interval=SCAN_INTERVAL,
         )
         self.device = device
-        self.device_type = device_type
+        self.device_type = info.device_type
+        self._info = info
         self._was_available = False
 
     async def _async_update_data(self) -> SmaComponent:
         """Refresh all SMA data."""
         try:
             await self.device.async_update()
+            if not self._info.matches(self.device):
+                raise ModbusError("Measurement unit identity changed or is missing")
         except ModbusError as err:
             if self._was_available:
                 _LOGGER.warning(

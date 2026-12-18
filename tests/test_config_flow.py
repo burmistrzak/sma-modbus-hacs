@@ -1,5 +1,6 @@
 """Test the SMA Modbus config flow."""
 
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -8,8 +9,18 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
-from custom_components.sma_modbus.const import CONF_DEVICE_TYPE, CONF_UNIT_ID, DOMAIN
-from custom_components.sma_modbus.sma_modbus import DeviceType, DiscoveryInfo, Vendor
+from custom_components.sma_modbus.const import (
+    CONF_DEVICE_MODEL,
+    CONF_DEVICE_TYPE,
+    CONF_UNIT_ID,
+    DOMAIN,
+)
+from custom_components.sma_modbus.sma_modbus import (
+    DeviceType,
+    DiscoveryInfo,
+    UnsupportedDeviceError,
+    Vendor,
+)
 
 from . import make_entry
 
@@ -61,6 +72,7 @@ async def test_user_flow_success(hass: HomeAssistant) -> None:
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_DEVICE_MODEL] == 19085
     assert result["title"] == "192.168.178.1"
     assert result["data"][CONF_HOST] == "192.168.178.1"
     assert result["data"][CONF_PORT] == 502
@@ -114,6 +126,7 @@ async def test_user_flow_already_configured(hass: HomeAssistant) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == "192.168.178.1"
 
 
 async def test_zeroconf_flow_success(hass: HomeAssistant) -> None:
@@ -147,41 +160,57 @@ async def test_zeroconf_flow_success(hass: HomeAssistant) -> None:
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_DEVICE_MODEL] == 19085
     assert result["title"] == "192.168.178.1"
     assert result["data"][CONF_HOST] == "192.168.178.1"
     assert result["data"][CONF_DEVICE_TYPE] == DeviceType.SUNNY_BOY_SMART_ENERGY.value
 
 
-async def test_zeroconf_flow_already_configured(hass: HomeAssistant) -> None:
-    """Test the zeroconf flow aborts when already configured and updates host."""
+@pytest.mark.parametrize(
+    ("info", "expected_reason"),
+    [
+        (_mock_discovery_info(), "already_configured"),
+        (None, "device_mismatch"),
+        (replace(_mock_discovery_info(), serial_number=SERIAL + 1), "device_mismatch"),
+        (replace(_mock_discovery_info(), device_model=19128), "device_mismatch"),
+        (replace(_mock_discovery_info(), vendor=999), "device_mismatch"),
+        (_mock_discovery_info(DeviceType.SUNNY_BOY), "device_mismatch"),
+    ],
+)
+async def test_zeroconf_address_change(
+    hass: HomeAssistant, info, expected_reason
+) -> None:
+    """Only update a verified device, using its configured port and unit."""
     entry = make_entry(
         unique_id=UNIQUE_ID,
         data={
-            CONF_HOST: "192.168.178.1",
-            CONF_PORT: 502,
+            CONF_HOST: "192.0.2.1",
+            CONF_PORT: 1502,
             CONF_DEVICE_TYPE: DeviceType.SUNNY_BOY_SMART_ENERGY.value,
+            CONF_DEVICE_MODEL: 19085,
+            CONF_UNIT_ID: 5,
         },
     )
     await hass.config_entries.async_add(entry)
-
     zeroconf_info = type(
         "ZeroconfServiceInfo",
         (),
-        {
-            "host": "192.168.178.50",
-            "hostname": f"SMA{SERIAL}.local",
-            "port": 80,
-        },
+        {"host": "192.0.2.2", "hostname": f"SMA{SERIAL}.local.", "port": 80},
     )()
-
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": config_entries.SOURCE_ZEROCONF},
-        data=zeroconf_info,
-    )
-
+    with patch(
+        "custom_components.sma_modbus.config_flow._async_discover", return_value=info
+    ) as probe:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_ZEROCONF},
+            data=zeroconf_info,
+        )
+        await hass.async_block_till_done()
+    probe.assert_awaited_once_with("192.0.2.2", 1502, unit_id=5)
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
+    assert result["reason"] == expected_reason
+    moved = expected_reason == "already_configured"
+    assert entry.data[CONF_HOST] == ("192.0.2.2" if moved else "192.0.2.1")
 
 
 async def test_zeroconf_no_serial_falls_through(hass: HomeAssistant) -> None:
@@ -235,3 +264,17 @@ async def test_user_flow_with_unit_id(hass: HomeAssistant) -> None:
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_UNIT_ID] == 5
+
+
+async def test_unsupported_device_message(hass):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with patch(
+        "custom_components.sma_modbus.config_flow.discover",
+        side_effect=UnsupportedDeviceError("unsupported"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "192.0.2.1", CONF_PORT: 502}
+        )
+    assert result["errors"] == {"base": "unsupported_device"}

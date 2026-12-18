@@ -15,7 +15,12 @@ from custom_components.sma_modbus import DEVICE_CLASSES
 from custom_components.sma_modbus.const import CONF_DEVICE_TYPE
 from custom_components.sma_modbus.coordinator import SmaCoordinator
 from custom_components.sma_modbus.sensor import SENSOR_DESCRIPTIONS
-from custom_components.sma_modbus.sma_modbus import DeviceType, DiscoveryInfo, Vendor
+from custom_components.sma_modbus.sma_modbus import (
+    DeviceType,
+    UnsupportedDeviceError,
+    Vendor,
+    discover,
+)
 from custom_components.sma_modbus.sma_modbus.testing import set_input_registers
 
 from . import make_entry
@@ -24,18 +29,12 @@ SERIAL = 30001234
 UNIQUE_ID = f"SMA{SERIAL}"
 
 
-def _mock_discovery_info(device_type: DeviceType, unit_id: int = 3) -> DiscoveryInfo:
-    """Return a fake DiscoveryInfo for the given device type."""
-    return DiscoveryInfo(
-        device_type=device_type,
-        serial_number=SERIAL,
-        unit_id=unit_id,
-        susy_id=270,
-        modbus_profile_revision=1140,
-        device_class=8009,
-        device_model=19085,
-        vendor=Vendor.SMA.value,
-    )
+IDENTITIES = {
+    DeviceType.SUNNY_HOME_MANAGER: (8128, 9343),
+    DeviceType.SUNNY_BOY_SMART_ENERGY: (8009, 19128),
+    DeviceType.SUNNY_BOY: (8001, 9401),
+    DeviceType.SUNNY_TRIPOWER: (8001, 9344),
+}
 
 
 def _preloaded_connection(device_type: DeviceType) -> MockModbusConnection:
@@ -48,8 +47,8 @@ def _preloaded_connection(device_type: DeviceType) -> MockModbusConnection:
         device,
         {
             "serial_number": SERIAL,
-            "device_class": _mock_discovery_info(device_type).device_class,
-            "device_type": _mock_discovery_info(device_type).device_model,
+            "device_class": IDENTITIES[device_type][0],
+            "device_type": IDENTITIES[device_type][1],
             "vendor": Vendor.SMA.value,
         },
     )
@@ -81,15 +80,8 @@ async def test_setup_and_sensors(
         },
     )
 
-    with (
-        patch(
-            "custom_components.sma_modbus.ModbusConnection",
-            return_value=connection,
-        ),
-        patch(
-            "custom_components.sma_modbus.discover",
-            AsyncMock(return_value=_mock_discovery_info(device_type)),
-        ),
+    with patch(
+        "custom_components.sma_modbus.ModbusConnection", return_value=connection
     ):
         await hass.config_entries.async_add(entry)
         await hass.async_block_till_done()
@@ -120,15 +112,8 @@ async def test_setup_unload(
         },
     )
 
-    with (
-        patch(
-            "custom_components.sma_modbus.ModbusConnection",
-            return_value=connection,
-        ),
-        patch(
-            "custom_components.sma_modbus.discover",
-            AsyncMock(return_value=_mock_discovery_info(device_type)),
-        ),
+    with patch(
+        "custom_components.sma_modbus.ModbusConnection", return_value=connection
     ):
         await hass.config_entries.async_add(entry)
         await hass.async_block_till_done()
@@ -155,15 +140,8 @@ async def test_coordinator_update_failure(
         },
     )
 
-    with (
-        patch(
-            "custom_components.sma_modbus.ModbusConnection",
-            return_value=connection,
-        ),
-        patch(
-            "custom_components.sma_modbus.discover",
-            AsyncMock(return_value=_mock_discovery_info(device_type)),
-        ),
+    with patch(
+        "custom_components.sma_modbus.ModbusConnection", return_value=connection
     ):
         await hass.config_entries.async_add(entry)
         await hass.async_block_till_done()
@@ -195,3 +173,85 @@ async def test_coordinator_update_failure(
 
     assert "is now available" in caplog.text
     assert coordinator._was_available is True
+
+
+@pytest.mark.parametrize(
+    ("vendor", "device_class", "model"),
+    [
+        (123, 8001, 9401),
+        (461, 8001, 9999),
+        (461, 8128, 9401),
+        (461, 8009, 9401),
+        (461, 8001, 19128),
+    ],
+)
+async def test_reject_unsupported_labels(vendor, device_class, model):
+    """Unknown model, mismatched class and non-SMA vendor must all fail closed."""
+    c = MockModbusConnection()
+    c.for_unit(3).input[30051] = [0, device_class, 0, model, 0, vendor, 0, 1234]
+    with pytest.raises(UnsupportedDeviceError):
+        await discover(c)
+
+
+@pytest.mark.parametrize(
+    ("serial", "family", "model"),
+    [
+        (SERIAL + 1, DeviceType.SUNNY_BOY_SMART_ENERGY, 19128),
+        (SERIAL, DeviceType.SUNNY_BOY, 19128),
+        (SERIAL, DeviceType.SUNNY_BOY_SMART_ENERGY, 19085),
+    ],
+)
+async def test_setup_rejects_mismatch(hass, serial, family, model):
+    """Never forward entities for another device."""
+    entry = make_entry(
+        unique_id=f"SMA{serial}",
+        data={
+            CONF_HOST: "192.0.2.1",
+            CONF_DEVICE_TYPE: family.value,
+            "device_model": model,
+        },
+    )
+    connection = _preloaded_connection(DeviceType.SUNNY_BOY_SMART_ENERGY)
+    with patch(
+        "custom_components.sma_modbus.ModbusConnection", return_value=connection
+    ):
+        await hass.config_entries.async_add(entry)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert not hass.states.async_all("sensor")
+
+
+async def test_device_replaced_while_polling(hass):
+    """A changed identity after reconnect must make the sensors unavailable."""
+    family = DeviceType.SUNNY_BOY_SMART_ENERGY
+    entry = make_entry(
+        unique_id=UNIQUE_ID,
+        data={
+            CONF_HOST: "192.0.2.1",
+            CONF_DEVICE_TYPE: family.value,
+        },
+    )
+    connection = _preloaded_connection(family)
+    with patch(
+        "custom_components.sma_modbus.ModbusConnection", return_value=connection
+    ):
+        await hass.config_entries.async_add(entry)
+        await hass.async_block_till_done()
+    coordinator = entry.runtime_data
+    set_input_registers(connection, coordinator.device, {"serial_number": SERIAL + 1})
+    await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+    assert hass.states.async_all("sensor")
+    assert all(
+        state.state == "unavailable" for state in hass.states.async_all("sensor")
+    )
+    set_input_registers(connection, coordinator.device, {"serial_number": SERIAL})
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+
+
+async def test_mismatched_measurement_unit():
+    """Never adopt an address based on a gateway label alone."""
+    connection = _preloaded_connection(DeviceType.SUNNY_BOY_SMART_ENERGY)
+    connection.for_unit(1).input[30051] = [0, 8009, 0, 19128, 0, 461, 0, 1234]
+    with pytest.raises(UnsupportedDeviceError, match="disagree"):
+        await discover(connection)

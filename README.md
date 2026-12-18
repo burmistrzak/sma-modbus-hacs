@@ -39,8 +39,8 @@ Only _essential parameters_ are enabled by default.
 ## Requirements
 
 - Home Assistant 2026.9.0 or later
-- `modbus-connection[tmodbus]` is installed automatically from `manifest.json`
-  requirements.
+- Home Assistant installs the versions of `modbus-connection` and `tmodbus`
+  pinned by its built-in Modbus integration. No Modbus YAML or hub is needed.
 
 
 ## Removal
@@ -51,6 +51,10 @@ Only _essential parameters_ are enabled by default.
 
 
 ## Development
+
+Use Python 3.14 in a virtual environment. Tests run with temporary Home
+Assistant storage and external sockets disabled. CI checks the minimum and
+target Home Assistant versions with their respective Modbus libraries.
 
 ```bash
 scripts/setup     # install dev / lint / test requirements

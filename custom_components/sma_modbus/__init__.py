@@ -13,18 +13,35 @@ from typing import Final
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
-from modbus_connection import ModbusTcpParams
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from modbus_connection import ModbusError, ModbusTcpParams
 from modbus_connection.tmodbus import ModbusConnection
 
-from .const import CONF_DEVICE_TYPE, CONF_UNIT_ID, DEFAULT_PORT
+from .const import CONF_DEVICE_MODEL, CONF_DEVICE_TYPE, CONF_UNIT_ID, DEFAULT_PORT
 from .coordinator import SmaCoordinator
-from .sma_modbus import DEVICE_CLASSES, DeviceType, discover
+from .sma_modbus import (
+    DEVICE_CLASSES,
+    DiscoveryInfo,
+    UnsupportedDeviceError,
+    Vendor,
+    discover,
+)
 
 _LOGGER: Final = logging.getLogger(__name__)
 
 PLATFORMS: Final = [Platform.SENSOR]
 
 type SmaConfigEntry = ConfigEntry[SmaCoordinator]
+
+
+def matches_entry(entry: ConfigEntry, info: DiscoveryInfo) -> bool:
+    """Match the stored identity, allowing older entries without a model ID."""
+    return (
+        info.vendor == Vendor.SMA
+        and entry.unique_id == f"SMA{info.serial_number}"
+        and entry.data.get(CONF_DEVICE_TYPE) == info.device_type.value
+        and entry.data.get(CONF_DEVICE_MODEL, info.device_model) == info.device_model
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SmaConfigEntry) -> bool:
@@ -34,7 +51,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmaConfigEntry) -> bool:
     """
     host: str = entry.data[CONF_HOST]
     port: int = entry.data.get(CONF_PORT, DEFAULT_PORT)
-    device_type = DeviceType(entry.data[CONF_DEVICE_TYPE])
     unit_id: int | None = entry.data.get(CONF_UNIT_ID)
 
     connection = ModbusConnection(ModbusTcpParams(host=host, port=port))
@@ -42,10 +58,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmaConfigEntry) -> bool:
 
     # Discover the unit ID from the Type Label.  When a unit ID was stored
     # in the config entry, discovery reads from that unit directly.
-    info = await discover(connection, unit_id=unit_id)
-    device = DEVICE_CLASSES[device_type](connection, info.unit_id)
+    try:
+        info = await discover(connection, unit_id=unit_id)
+    except UnsupportedDeviceError as err:
+        raise ConfigEntryError(str(err)) from err
+    except (ModbusError, OSError) as err:
+        raise ConfigEntryNotReady(f"Cannot read SMA device identity: {err}") from err
+    if not matches_entry(entry, info):
+        raise ConfigEntryError("SMA device identity differs from the configured device")
+    device = DEVICE_CLASSES[info.device_type](connection, info.unit_id)
 
-    coordinator = SmaCoordinator(hass, entry, device, device_type)
+    coordinator = SmaCoordinator(hass, entry, device, info)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 

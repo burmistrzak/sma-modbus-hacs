@@ -10,14 +10,15 @@ from homeassistant.helpers.entity_registry import async_entries_for_config_entry
 from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from modbus_connection import ModbusError
 from modbus_connection.mock import MockModbusConnection
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.sma_modbus import DEVICE_CLASSES
-from custom_components.sma_modbus.const import CONF_DEVICE_TYPE, DOMAIN
+from custom_components.sma_modbus.const import CONF_DEVICE_TYPE
 from custom_components.sma_modbus.coordinator import SmaCoordinator
 from custom_components.sma_modbus.sensor import SENSOR_DESCRIPTIONS
 from custom_components.sma_modbus.sma_modbus import DeviceType, DiscoveryInfo, Vendor
 from custom_components.sma_modbus.sma_modbus.testing import set_input_registers
+
+from . import make_entry
 
 SERIAL = 30001234
 UNIQUE_ID = f"SMA{SERIAL}"
@@ -66,14 +67,12 @@ def _preloaded_connection(device_type: DeviceType) -> MockModbusConnection:
 )
 async def test_setup_and_sensors(
     hass: HomeAssistant,
-    enable_custom_integrations: None,
     device_type: DeviceType,
 ) -> None:
     """Test the integration sets up and exposes the device sensors."""
     connection = _preloaded_connection(device_type)
 
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = make_entry(
         unique_id=UNIQUE_ID,
         data={
             CONF_HOST: "192.168.178.1",
@@ -81,7 +80,6 @@ async def test_setup_and_sensors(
             CONF_DEVICE_TYPE: device_type.value,
         },
     )
-    entry.add_to_hass(hass)
 
     with (
         patch(
@@ -93,7 +91,7 @@ async def test_setup_and_sensors(
             AsyncMock(return_value=_mock_discovery_info(device_type)),
         ),
     ):
-        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.config_entries.async_add(entry)
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
@@ -108,14 +106,12 @@ async def test_setup_and_sensors(
 
 async def test_setup_unload(
     hass: HomeAssistant,
-    enable_custom_integrations: None,
 ) -> None:
     """Test the integration unloads cleanly."""
     device_type = DeviceType.SUNNY_BOY_SMART_ENERGY
     connection = _preloaded_connection(device_type)
 
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = make_entry(
         unique_id=UNIQUE_ID,
         data={
             CONF_HOST: "192.168.178.1",
@@ -123,7 +119,6 @@ async def test_setup_unload(
             CONF_DEVICE_TYPE: device_type.value,
         },
     )
-    entry.add_to_hass(hass)
 
     with (
         patch(
@@ -135,7 +130,7 @@ async def test_setup_unload(
             AsyncMock(return_value=_mock_discovery_info(device_type)),
         ),
     ):
-        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.config_entries.async_add(entry)
         await hass.async_block_till_done()
 
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -145,15 +140,13 @@ async def test_setup_unload(
 
 async def test_coordinator_update_failure(
     hass: HomeAssistant,
-    enable_custom_integrations: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test the coordinator logs when the device becomes unavailable."""
     device_type = DeviceType.SUNNY_BOY_SMART_ENERGY
     connection = _preloaded_connection(device_type)
 
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = make_entry(
         unique_id=UNIQUE_ID,
         data={
             CONF_HOST: "192.168.178.1",
@@ -161,7 +154,6 @@ async def test_coordinator_update_failure(
             CONF_DEVICE_TYPE: device_type.value,
         },
     )
-    entry.add_to_hass(hass)
 
     with (
         patch(
@@ -173,7 +165,7 @@ async def test_coordinator_update_failure(
             AsyncMock(return_value=_mock_discovery_info(device_type)),
         ),
     ):
-        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.config_entries.async_add(entry)
         await hass.async_block_till_done()
 
     coordinator: SmaCoordinator = entry.runtime_data
@@ -192,6 +184,7 @@ async def test_coordinator_update_failure(
     assert coordinator._was_available is False
 
     # Simulate recovery.
+    caplog.set_level("INFO")
     with patch.object(
         coordinator.device,
         "async_update",

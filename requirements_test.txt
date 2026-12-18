@@ -1,4 +1,6 @@
-pytest>=8,<9
-pytest-asyncio>=0.24
-pytest-homeassistant-custom-component>=0.13
-modbus-connection[tmodbus]>=4.6.1,<5
+homeassistant>=2026.9.0,<=2026.12.2
+pytest>=9,<10
+pytest-asyncio>=1.2,<2
+pytest-socket>=0.7,<1
+modbus-connection[tmodbus]>=4.10.0,<=4.12.8
+tmodbus>=0.6.2,<=1.1.0

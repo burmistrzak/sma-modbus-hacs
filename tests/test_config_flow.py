@@ -2,17 +2,29 @@
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.sma_modbus.const import CONF_DEVICE_TYPE, CONF_UNIT_ID, DOMAIN
 from custom_components.sma_modbus.sma_modbus import DeviceType, DiscoveryInfo, Vendor
 
+from . import make_entry
+
 SERIAL = 30001234
 UNIQUE_ID = f"SMA{SERIAL}"
+
+
+@pytest.fixture(autouse=True)
+def mock_setup():
+    """Only exercise the config flow here. Never open a Modbus connection."""
+    with (
+        patch("custom_components.sma_modbus.async_setup_entry", return_value=True),
+        patch("custom_components.sma_modbus.async_unload_entry", return_value=True),
+    ):
+        yield
 
 
 def _mock_discovery_info(
@@ -31,9 +43,7 @@ def _mock_discovery_info(
     )
 
 
-async def test_user_flow_success(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_user_flow_success(hass: HomeAssistant) -> None:
     """Test the user-initiated config flow succeeds."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -57,9 +67,7 @@ async def test_user_flow_success(
     assert result["data"][CONF_DEVICE_TYPE] == DeviceType.SUNNY_BOY_SMART_ENERGY.value
 
 
-async def test_user_flow_cannot_connect(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_user_flow_cannot_connect(hass: HomeAssistant) -> None:
     """Test the user flow shows an error when discovery fails."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -79,12 +87,9 @@ async def test_user_flow_cannot_connect(
     assert result["errors"]["base"] == "cannot_connect"
 
 
-async def test_user_flow_already_configured(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_user_flow_already_configured(hass: HomeAssistant) -> None:
     """Test the user flow aborts when the device is already configured."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = make_entry(
         unique_id=UNIQUE_ID,
         data={
             CONF_HOST: "192.168.178.1",
@@ -92,7 +97,7 @@ async def test_user_flow_already_configured(
             CONF_DEVICE_TYPE: DeviceType.SUNNY_BOY_SMART_ENERGY.value,
         },
     )
-    entry.add_to_hass(hass)
+    await hass.config_entries.async_add(entry)
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -111,9 +116,7 @@ async def test_user_flow_already_configured(
     assert result["reason"] == "already_configured"
 
 
-async def test_zeroconf_flow_success(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_zeroconf_flow_success(hass: HomeAssistant) -> None:
     """Test the zeroconf discovery flow succeeds."""
     zeroconf_info = type(
         "ZeroconfServiceInfo",
@@ -149,12 +152,9 @@ async def test_zeroconf_flow_success(
     assert result["data"][CONF_DEVICE_TYPE] == DeviceType.SUNNY_BOY_SMART_ENERGY.value
 
 
-async def test_zeroconf_flow_already_configured(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_zeroconf_flow_already_configured(hass: HomeAssistant) -> None:
     """Test the zeroconf flow aborts when already configured and updates host."""
-    entry = MockConfigEntry(
-        domain=DOMAIN,
+    entry = make_entry(
         unique_id=UNIQUE_ID,
         data={
             CONF_HOST: "192.168.178.1",
@@ -162,7 +162,7 @@ async def test_zeroconf_flow_already_configured(
             CONF_DEVICE_TYPE: DeviceType.SUNNY_BOY_SMART_ENERGY.value,
         },
     )
-    entry.add_to_hass(hass)
+    await hass.config_entries.async_add(entry)
 
     zeroconf_info = type(
         "ZeroconfServiceInfo",
@@ -184,9 +184,7 @@ async def test_zeroconf_flow_already_configured(
     assert result["reason"] == "already_configured"
 
 
-async def test_zeroconf_no_serial_falls_through(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_zeroconf_no_serial_falls_through(hass: HomeAssistant) -> None:
     """Test the zeroconf flow falls through to manual setup without a serial."""
     zeroconf_info = type(
         "ZeroconfServiceInfo",
@@ -208,9 +206,7 @@ async def test_zeroconf_no_serial_falls_through(
     assert result["step_id"] == "user"
 
 
-async def test_user_flow_with_unit_id(
-    hass: HomeAssistant, enable_custom_integrations: None
-) -> None:
+async def test_user_flow_with_unit_id(hass: HomeAssistant) -> None:
     """Test the user flow stores a non-default unit ID when provided."""
     info = _mock_discovery_info()
     info = DiscoveryInfo(
